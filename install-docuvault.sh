@@ -8,8 +8,8 @@ if [ "$(id -u)" -ne 0 ]; then
   exit 1
 fi
 
-if ! grep -q 'Debian GNU/Linux 12' /etc/os-release; then
-  echo "This installer is designed for Debian 12."
+if ! grep -Eq '^VERSION_ID="(12|13)"$' /etc/os-release; then
+  echo "This installer supports Debian 12 or Debian 13."
   exit 1
 fi
 
