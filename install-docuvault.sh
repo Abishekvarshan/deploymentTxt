@@ -4,15 +4,22 @@ set -Eeuo pipefail
 
 trap 'echo; echo "INSTALLATION FAILED. Recent backend logs:"; journalctl -u docuvault-backend -n 50 --no-pager 2>/dev/null || true' ERR
 
+# Must run as root
 if [ "$(id -u)" -ne 0 ]; then
     echo "Please run this installer with sudo."
     exit 1
 fi
 
-if ! grep -q 'Debian GNU/Linux 12' /etc/os-release; then
-    echo "This installer is designed for Debian 12."
+# Support Debian 12 and Debian 13
+. /etc/os-release
+
+if [ "${ID:-}" != "debian" ] || [[ ! "${VERSION_ID:-}" =~ ^(12|13)(\.|$) ]]; then
+    echo "This installer supports Debian 12 and Debian 13 only."
+    echo "Detected: ${PRETTY_NAME:-Unknown OS}"
     exit 1
 fi
+
+echo "Detected operating system: $PRETTY_NAME"
 
 APP_USER="docuvault"
 APP_DIR="/opt/docuvault"
@@ -29,6 +36,7 @@ echo "          DOCUVAULT AUTOMATIC INSTALLER"
 echo "================================================"
 echo
 
+# Prevent overwriting an existing installation
 if [ -e "$APP_DIR" ] || [ -e /etc/systemd/system/docuvault-backend.service ]; then
     echo "An existing DocuVault installation was detected."
     echo "Stopping to avoid overwriting existing files or data."
@@ -76,13 +84,10 @@ case "$DOMAIN_CHOICE" in
             exit 1
         fi
 
-        echo
         echo "Domain selected: $DOMAIN"
         ;;
     2)
-        echo
-        echo "No domain selected."
-        echo "DocuVault will use your Lightsail public IP."
+        echo "No domain selected. DocuVault will use your public IP."
         ;;
     *)
         echo "Invalid selection."
@@ -90,6 +95,7 @@ case "$DOMAIN_CHOICE" in
         ;;
 esac
 
+# Generate secure credentials
 DB_PASSWORD="$(openssl rand -hex 24)"
 JWT_SECRET="$(openssl rand -hex 48)"
 ADMIN_PASSWORD="$(openssl rand -hex 16)"
@@ -113,12 +119,14 @@ echo "[2/11] Preparing memory and Node.js..."
 
 AVAILABLE_KB="$(df -Pk / | awk 'NR==2 {print $4}')"
 
-if ! swapon --show | grep -q . && [ "$AVAILABLE_KB" -gt 1200000 ]; then
+if ! swapon --show --noheadings | grep -q . && [ "$AVAILABLE_KB" -gt 1200000 ]; then
     echo "Creating 1 GB swap space..."
 
     if [ ! -f /swapfile ]; then
-        fallocate -l 1G /swapfile || \
+        fallocate -l 1G /swapfile || {
+            rm -f /swapfile
             dd if=/dev/zero of=/swapfile bs=1M count=1024 status=progress
+        }
 
         chmod 600 /swapfile
         mkswap /swapfile
@@ -132,6 +140,7 @@ else
     echo "Swap already exists or disk space is limited; continuing."
 fi
 
+# Install Node.js 22
 curl -fsSL https://deb.nodesource.com/setup_22.x | bash -
 
 DEBIAN_FRONTEND=noninteractive apt-get install -y nodejs
@@ -191,6 +200,9 @@ git clone --depth 1 \
     https://github.com/Abishekvarshan/DocuVault-backend.git \
     "$BACKEND_DIR"
 
+# IMPORTANT: npm must run as docuvault, not root.
+chown -R "$APP_USER:$APP_USER" "$FRONTEND_DIR" "$BACKEND_DIR"
+
 echo
 echo "[6/11] Applying MariaDB compatibility fix..."
 
@@ -203,6 +215,10 @@ import pathlib
 import sys
 
 p = pathlib.Path(sys.argv[1])
+
+if not p.exists():
+    raise SystemExit("Backend database file src/db.js was not found.")
+
 s = p.read_text()
 lines = s.splitlines()
 changed = False
@@ -219,6 +235,8 @@ if not changed:
 
 p.write_text("\n".join(lines) + "\n")
 PY
+
+chown -R "$APP_USER:$APP_USER" "$BACKEND_DIR"
 
 echo
 echo "[7/11] Installing backend dependencies..."
@@ -363,7 +381,6 @@ if [ "$(id -u)" -ne 0 ]; then
 fi
 
 DOMAIN="${1:-}"
-
 DOMAIN="${DOMAIN,,}"
 DOMAIN="${DOMAIN%.}"
 
@@ -381,6 +398,11 @@ if [ ! -f "$ENV_FILE" ] || [ ! -f "$NGINX_FILE" ]; then
 fi
 
 PUBLIC_IP="$(curl -4 -fsS --max-time 10 https://checkip.amazonaws.com | tr -d '\r\n')"
+
+if [ -z "$PUBLIC_IP" ]; then
+    echo "Could not determine this server's public IPv4 address."
+    exit 1
+fi
 
 echo
 echo "Checking DNS configuration..."
@@ -411,10 +433,8 @@ apt-get update
 DEBIAN_FRONTEND=noninteractive apt-get install -y \
     certbot python3-certbot-nginx
 
-# Back up existing Nginx configuration.
 cp "$NGINX_FILE" "${NGINX_FILE}.backup"
 
-# Replace the default server name with the selected domain.
 python3 - "$NGINX_FILE" "$DOMAIN" <<'PY'
 import pathlib
 import re
@@ -459,7 +479,7 @@ if ! certbot --nginx \
     exit 1
 fi
 
-# Update the backend frontend URL only after SSL succeeds.
+# Update backend URL after SSL succeeds.
 if grep -q '^FRONTEND_URL=' "$ENV_FILE"; then
     sed -i "s|^FRONTEND_URL=.*|FRONTEND_URL=https://$DOMAIN|" "$ENV_FILE"
 else
@@ -467,18 +487,26 @@ else
 fi
 
 systemctl enable --now certbot.timer
-
 systemctl restart docuvault-backend
 
 echo
 echo "Testing backend..."
 
+BACKEND_OK=0
+
 for i in $(seq 1 30); do
     if curl -fsS http://127.0.0.1:4000/api/health >/dev/null; then
+        BACKEND_OK=1
         break
     fi
     sleep 2
 done
+
+if [ "$BACKEND_OK" -ne 1 ]; then
+    echo "Backend health check failed."
+    journalctl -u docuvault-backend -n 50 --no-pager
+    exit 1
+fi
 
 curl -fsS "https://$DOMAIN/api/health"
 
@@ -489,9 +517,6 @@ echo "      DOCUVAULT HTTPS CONFIGURATION DONE"
 echo "=============================================="
 echo
 echo "Website: https://$DOMAIN"
-echo
-echo "SSL renewal timer:"
-systemctl status certbot.timer --no-pager || true
 echo
 echo "Test certificate renewal with:"
 echo "sudo certbot renew --dry-run"
@@ -504,9 +529,8 @@ echo
 echo "Starting DocuVault services..."
 
 systemctl daemon-reload
-
 systemctl enable --now docuvault-backend
-systemctl enable nginx
+systemctl enable --now nginx
 systemctl restart nginx
 
 echo
@@ -563,7 +587,7 @@ if [ -n "$DOMAIN" ]; then
         echo "Domain setup could not complete yet."
         echo "DocuVault installation itself was successful."
         echo
-        echo "Check your DNS and run this command later:"
+        echo "Check DNS and run this command later:"
         echo "sudo /opt/docuvault/setup-domain.sh $DOMAIN"
     fi
 else
