@@ -135,7 +135,7 @@ echo "================================================"
 # =================================================
 
 echo
-echo "[1/11] Installing system packages..."
+echo "[1/10] Installing system packages..."
 
 apt-get update
 
@@ -148,7 +148,7 @@ DEBIAN_FRONTEND=noninteractive apt-get install -y \
 # =================================================
 
 echo
-echo "[2/11] Preparing memory and Node.js..."
+echo "[2/10] Preparing memory and Node.js..."
 
 AVAILABLE_KB="$(df -Pk / | awk 'NR==2 {print $4}')"
 
@@ -189,7 +189,7 @@ npm --version
 # =================================================
 
 echo
-echo "[3/11] Creating application user and directories..."
+echo "[3/10] Creating application user and directories..."
 
 useradd --system --create-home --home-dir "$APP_DIR" \
     --shell /usr/sbin/nologin "$APP_USER"
@@ -205,7 +205,7 @@ chmod 750 "$STORAGE_DIR"
 # =================================================
 
 echo
-echo "[4/11] Configuring MariaDB..."
+echo "[4/10] Configuring MariaDB..."
 
 systemctl enable --now mariadb
 
@@ -239,7 +239,7 @@ SQL
 # =================================================
 
 echo
-echo "[5/11] Downloading DocuVault source code..."
+echo "[5/10] Downloading DocuVault source code..."
 
 git clone --depth 1 \
     https://github.com/Abishekvarshan/DocuVault-frontend.git \
@@ -253,50 +253,11 @@ git clone --depth 1 \
 chown -R "$APP_USER:$APP_USER" "$FRONTEND_DIR" "$BACKEND_DIR"
 
 # =================================================
-# STEP 6: DATABASE COMPATIBILITY
+# STEP 6: BACKEND DEPENDENCIES
 # =================================================
 
 echo
-echo "[6/11] Applying MariaDB compatibility fix..."
-
-find "$BACKEND_DIR" -type f \
-    \( -name '*.js' -o -name '*.sql' \) \
-    -exec sed -i 's/utf8mb4_0900_ai_ci/utf8mb4_unicode_ci/g' {} +
-
-python3 - "$BACKEND_DIR/src/db.js" <<'PY'
-import pathlib
-import sys
-
-p = pathlib.Path(sys.argv[1])
-
-if not p.exists():
-    raise SystemExit("Backend database file src/db.js was not found.")
-
-s = p.read_text()
-lines = s.splitlines()
-changed = False
-
-for i, line in enumerate(lines):
-    if 'Seeded admin account:' in line:
-        lines[i] = "    console.log(`Seeded admin account: ${email}`);"
-        changed = True
-
-if not changed:
-    raise SystemExit(
-        "Could not locate the administrator seed log line; stopping safely."
-    )
-
-p.write_text("\n".join(lines) + "\n")
-PY
-
-chown -R "$APP_USER:$APP_USER" "$BACKEND_DIR"
-
-# =================================================
-# STEP 7: BACKEND DEPENDENCIES
-# =================================================
-
-echo
-echo "[7/11] Installing backend dependencies..."
+echo "[6/10] Installing backend dependencies..."
 
 cd "$BACKEND_DIR"
 
@@ -315,11 +276,11 @@ else
 fi
 
 # =================================================
-# STEP 8: FRONTEND BUILD
+# STEP 7: FRONTEND BUILD
 # =================================================
 
 echo
-echo "[8/11] Building React frontend..."
+echo "[7/10] Building React frontend..."
 
 cd "$FRONTEND_DIR"
 
@@ -347,11 +308,11 @@ if [ ! -f "$FRONTEND_DIR/dist/index.html" ]; then
 fi
 
 # =================================================
-# STEP 9: BACKEND ENVIRONMENT AND SERVICE
+# STEP 8: BACKEND ENVIRONMENT AND SERVICE
 # =================================================
 
 echo
-echo "[9/11] Creating backend environment and service..."
+echo "[8/10] Creating backend environment and service..."
 
 cat > "$BACKEND_DIR/.env" <<EOF
 NODE_ENV=production
@@ -395,11 +356,11 @@ WantedBy=multi-user.target
 EOF
 
 # =================================================
-# STEP 10: NGINX
+# STEP 9: NGINX
 # =================================================
 
 echo
-echo "[10/11] Configuring Nginx..."
+echo "[9/10] Configuring Nginx..."
 
 cat > /etc/nginx/sites-available/docuvault <<'NGINX'
 server {
@@ -446,11 +407,11 @@ find "$FRONTEND_DIR" -type f -exec chmod 644 {} \;
 nginx -t
 
 # =================================================
-# STEP 11: DOMAIN SETUP UTILITY
+# STEP 10: DOMAIN SETUP UTILITY
 # =================================================
 
 echo
-echo "[11/11] Creating automatic domain setup utility..."
+echo "[10/10] Creating automatic domain setup utility..."
 
 cat > /opt/docuvault/setup-domain.sh <<'DOMAIN_SCRIPT'
 #!/usr/bin/env bash
